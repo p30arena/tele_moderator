@@ -7,6 +7,8 @@ app="$root/opt/tele-moderator"
 envfile="$root/etc/tele-moderator.env"
 units="$root/etc/systemd/system"
 install -d -m 755 "$app" "$units"
+install -d -m 755 "$app/locales"
+install -m 644 locales/*.json "$app/locales/"
 install -m 644 moderator.py "$app/"
 if [ ! -e "$app/rules.json" ]; then
     (umask 077; echo "[]" > "$app/rules.json")

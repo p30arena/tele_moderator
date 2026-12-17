@@ -1,4 +1,5 @@
 import argparse
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,21 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent
 
 
-def compile_rules(entries):
+LOCALES = {path.stem: path for path in (ROOT / "locales").glob("*.json")}
+
+
+@lru_cache(maxsize=None)
+def translations(language):
+    messages = json.loads(LOCALES[language].read_text(encoding="utf8"))
+    messages["suggestion"].format(old="", new="")
+    return messages
+
+
+def compile_rules(entries, language="fa"):
+    if isinstance(entries, dict):
+        if language not in entries:
+            raise ValueError(f"No rules for {language}")
+        entries = entries[language]
     rules = []
     for entry in entries:
         replacement = entry["replacement"].strip()
@@ -33,7 +48,7 @@ def compile_rules(entries):
     return rules
 
 
-def correction(text, rules):
+def correction(text, rules, language="fa"):
     suggestions = {}
     for regex, replacement in rules:
         for match in regex.finditer(text):
@@ -41,19 +56,20 @@ def correction(text, rules):
             if original and original != replacement:
                 suggestions.setdefault(original, replacement)
     if suggestions:
-        return "لطفاً پیام‌تان را ویرایش کنید.\n" + "\n".join(
-            f"به‌جای «{old}» بنویسید «{new}»." for old, new in suggestions.items()
+        messages = translations(language)
+        return messages["intro"] + "\n" + "\n".join(
+            messages["suggestion"].format(old=old, new=new) for old, new in suggestions.items()
         )
 
 
-def reply(update, group, rules):
+def reply(update, group, rules, language="fa"):
     message = update.get("message") or {}
     chat = message.get("chat") or {}
     if chat.get("type") not in ("group", "supergroup") or str(chat.get("id")) != group:
         return
     if (message.get("from") or {}).get("is_bot") or message.get("message_id") is None:
         return
-    text = correction(message.get("text") or message.get("caption") or "", rules)
+    text = correction(message.get("text") or message.get("caption") or "", rules, language)
     if text:
         return dict(chat_id=chat["id"], reply_to_message_id=message["message_id"], text=text)
 
@@ -68,7 +84,7 @@ def bale(token, method, **body):
     return data["result"]
 
 
-def poll(call, group, rules, checkpoint, started):
+def poll(call, group, rules, checkpoint, started, language="fa"):
     params = {"timeout": 20}
     if checkpoint.exists():
         params["offset"] = int(checkpoint.read_text())
@@ -76,7 +92,7 @@ def poll(call, group, rules, checkpoint, started):
         next_id = update["update_id"] + 1
         if next_id <= params.get("offset", -1):
             continue
-        payload = reply(update, group, rules)
+        payload = reply(update, group, rules, language)
         if payload and (update["message"].get("date") or 0) > started:
             call("sendMessage", **payload)
         temp = checkpoint.with_suffix(".tmp")
@@ -90,10 +106,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preview", metavar="TEXT")
     mode.add_argument("--live", metavar="GROUP_ID", type=int)
+    parser.add_argument("--language", choices=sorted(LOCALES))
     args = parser.parse_args()
-    rules = compile_rules(json.loads((Path(os.getenv("CREDENTIALS_DIRECTORY", ROOT)) / "rules.json").read_text(encoding="utf8")))
+    language = args.language or os.getenv("BOT_LANGUAGE", "fa")
+    if language not in LOCALES:
+        parser.error("Unsupported BOT_LANGUAGE")
+    messages = translations(language)
+    path = Path(os.getenv("CREDENTIALS_DIRECTORY", ROOT)) / "rules.json"
+    rules = compile_rules(json.loads(path.read_text(encoding="utf8")), language)
     if args.preview is not None:
-        print(correction(args.preview, rules) or "No matches")
+        print(correction(args.preview, rules, language) or messages["no_matches"])
         return
     token = os.getenv("BALE_BOT_TOKEN")
     if not token:
@@ -106,7 +128,7 @@ def main():
     while True:
         try:
             poll(lambda method, **body: bale(token, method, **body),
-                 str(args.live), rules, checkpoint, started)
+                 str(args.live), rules, checkpoint, started, language)
         except (OSError, RuntimeError, json.JSONDecodeError) as error:
             print("Bale request failed", type(error).__name__, getattr(error, "code", ""), flush=True)
             time.sleep(5)

@@ -42,3 +42,9 @@ sudo journalctl -u tele-moderator -n 30
 ```
 
 The service uses a dynamic account and stores progress in /var/lib/tele-moderator. To update, rerun the installer and use `sudo systemctl restart tele-moderator`. Existing rules and credentials are preserved. To stop and disable it, use `sudo systemctl disable --now tele-moderator`.
+
+## Languages
+
+Persian (`fa`) is the default. Set `BOT_LANGUAGE=en` in /etc/tele-moderator.env and restart the service for English. One language applies to the whole group. Use `--language en --preview 'teh'` to test locally.
+
+A rules array applies to all languages. For separate rule sets, use an object such as `{"fa": [], "en": [{"word":"teh","replacement":"the"}]}` in the private rules.json. Include each language you intend to run. To add a language, translate a copy of locales/fa.json under its language code, preserve both placeholders, and rerun the installer.

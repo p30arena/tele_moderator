@@ -28,6 +28,15 @@ class ModeratorTests(unittest.TestCase):
             self.assertIn("«نمونه»", correction("نام" + form, self.rules))
         self.assertIsNone(correction("نم (نمونه) (نم(", self.rules))
 
+    def test_languages(self):
+        entries = {"fa": [], "en": [{"word": "teh", "replacement": "the"}]}
+        self.assertEqual(compile_rules(entries), [])
+        self.message["text"] = "teh"
+        payload = reply(self.update, "-42", compile_rules(entries, "en"), "en")
+        self.assertEqual(payload["text"], "Please edit your message.\nReplace “teh” with “the”.")
+        with self.assertRaises(ValueError):
+            compile_rules({"en": []}, "fa")
+
     def test_filters(self):
         self.assertIsNone(reply(self.update, "-1", self.rules))
         for change in [{"from": {"is_bot": True}}, {"chat": dict(type="private", id=-42)}]:
