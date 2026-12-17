@@ -94,7 +94,7 @@ def main():
                      if "=" in line)["BALE_BOT_TOKEN"].strip()
     if not token:
         parser.error("Missing BALE_BOT_TOKEN")
-    checkpoint = ROOT / (".offset-" + token.split(":")[0])
+    checkpoint = Path(os.getenv("STATE_DIRECTORY", ROOT)) / (".offset-" + token.split(":")[0])
     started = int(time.time())
     while True:
         try:

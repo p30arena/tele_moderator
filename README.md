@@ -21,3 +21,22 @@ Edit rules.json and restart to apply changes. Each entry takes a whole `word` or
 Give the bot access to group messages and permission to reply. Store BALE_BOT_TOKEN in the environment or as a single BALE_BOT_TOKEN=value line in ~/.config/tele_moderator/.env with file mode 600. Keep credentials outside the checkout.
 
 Run `python3 moderator.py --live GROUP_ID` with the numeric Bale group ID. Stop with Ctrl+C. Use a dedicated bot with no webhook or competing poller. Polling acknowledges updates across the bot account, including skipped chats. Only messages with a Unix timestamp strictly after startup qualify, so downtime messages are skipped. The local .offset-* file records progress. A crash between sending and recording progress can interrupt delivery tracking.
+
+## Linux service
+
+On a systemd host with Python 3.9+ at /usr/bin/python3, run these commands from the checkout. The installer leaves activation to you.
+
+```sh
+sudo sh deploy/install.sh
+sudoedit /etc/tele-moderator.env
+```
+
+Set BALE_BOT_TOKEN and BALE_GROUP_ID in that root-only file. Check /opt/tele-moderator/rules.json before going live. Then run
+
+```sh
+sudo systemctl enable --now tele-moderator
+sudo systemctl status tele-moderator
+sudo journalctl -u tele-moderator -n 30
+```
+
+The service uses a dynamic account and stores progress in /var/lib/tele-moderator. To update, rerun the installer and use `sudo systemctl restart tele-moderator`. Existing rules and credentials are preserved. To stop and disable it, use `sudo systemctl disable --now tele-moderator`.

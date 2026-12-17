@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+/usr/bin/python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,9) else "Python 3.9+ required")'
+root=${DESTDIR:-}
+app="$root/opt/tele-moderator"
+envfile="$root/etc/tele-moderator.env"
+units="$root/etc/systemd/system"
+install -d -m 755 "$app" "$units"
+install -m 644 moderator.py "$app/"
+if [ ! -e "$app/rules.json" ]; then
+    install -m 644 rules.json "$app/"
+fi
+if [ ! -e "$envfile" ]; then
+    install -m 600 deploy/config.example "$envfile"
+fi
+install -m 644 deploy/tele-moderator.service "$units/"
+if [ -z "$root" ]; then
+    systemctl daemon-reload
+fi
+echo 'Installed. Configure /etc/tele-moderator.env before starting the service.'

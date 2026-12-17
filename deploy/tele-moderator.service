@@ -1,0 +1,23 @@
+[Unit]
+Description=Bale group moderator
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=tele-moderator
+StateDirectoryMode=0700
+WorkingDirectory=/opt/tele-moderator
+EnvironmentFile=/etc/tele-moderator.env
+ExecStart=/usr/bin/python3 -Bu /opt/tele-moderator/moderator.py --live ${BALE_GROUP_ID}
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

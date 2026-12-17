@@ -1,0 +1,12 @@
+name: Offline tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest -v
+      - run: systemd-analyze verify deploy/tele-moderator.service
+      - run: DESTDIR="$RUNNER_TEMP/stage" sh deploy/install.sh
