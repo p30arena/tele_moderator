@@ -1,25 +1,32 @@
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
-from moderator import ROOT, compile_rules, correction, poll, reply
+from moderator import compile_rules, correction, poll, reply
 
 
 class ModeratorTests(unittest.TestCase):
     def setUp(self):
-        self.rules = compile_rules(json.loads((ROOT / "rules.json").read_text()))
+        self.rules = compile_rules([
+            dict(word="درود", replacement="سلام"),
+            dict(abbreviation="نم", replacement="نمونه"),
+        ])
         self.message = dict(chat=dict(type="group", id=-42), message_id=9,
-                            date=101, text="خداوند، خداوند!")
+                            date=101, text="درود، درود!")
         self.update = dict(update_id=7, message=self.message)
 
     def test_suggestion(self):
         payload = reply(self.update, "-42", self.rules)
         self.assertEqual(payload["reply_to_message_id"], 9)
         self.assertEqual(payload["chat_id"], -42)
-        self.assertEqual(payload["text"].count("به‌جای «خداوند» بنویسید «خدا»."), 1)
-        self.assertIsNone(correction("خدا خداوندگار", self.rules))
+        self.assertEqual(payload["text"].count("به‌جای «درود» بنویسید «سلام»."), 1)
+        self.assertIsNone(correction("سلام درودگار", self.rules))
+
+    def test_abbreviations(self):
+        for form in ["(نم)", ")نم(", "( ن. م. )", "(ن‌م)"]:
+            self.assertIn("«نمونه»", correction("نام" + form, self.rules))
+        self.assertIsNone(correction("نم (نمونه) (نم(", self.rules))
 
     def test_filters(self):
         self.assertIsNone(reply(self.update, "-1", self.rules))
@@ -29,7 +36,7 @@ class ModeratorTests(unittest.TestCase):
 
     def test_caption_and_pattern(self):
         self.message.pop("text")
-        self.message["caption"] = "خداوند foo   bar"
+        self.message["caption"] = "درود foo   bar"
         rules = self.rules + compile_rules([dict(pattern=r"foo\s+bar", replacement="baz")])
         self.assertEqual(reply(self.update, "-42", rules)["text"].count("بنویسید"), 2)
 

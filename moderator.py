@@ -13,9 +13,16 @@ def compile_rules(entries):
     rules = []
     for entry in entries:
         replacement = entry["replacement"].strip()
-        if ("word" in entry) == ("pattern" in entry) or not replacement:
-            raise ValueError("Provide one word or pattern and a replacement")
-        if "word" in entry:
+        if len(entry.keys() & {"word", "pattern", "abbreviation"}) != 1 or not replacement:
+            raise ValueError("Provide one word, abbreviation or pattern and a replacement")
+        if "abbreviation" in entry:
+            letters = entry["abbreviation"].strip()
+            if not letters:
+                raise ValueError("Empty abbreviation")
+            gap = r"[ \t\u200c\u200e\u200f.]*"
+            body = gap + gap.join(map(re.escape, letters)) + gap
+            pattern = rf"(?:\({body}\)|\){body}\()"
+        elif "word" in entry:
             word = entry["word"].strip()
             if not word:
                 raise ValueError("Empty word")
@@ -84,7 +91,7 @@ def main():
     mode.add_argument("--preview", metavar="TEXT")
     mode.add_argument("--live", metavar="GROUP_ID", type=int)
     args = parser.parse_args()
-    rules = compile_rules(json.loads((ROOT / "rules.json").read_text(encoding="utf8")))
+    rules = compile_rules(json.loads((Path(os.getenv("CREDENTIALS_DIRECTORY", ROOT)) / "rules.json").read_text(encoding="utf8")))
     if args.preview is not None:
         print(correction(args.preview, rules) or "No matches")
         return

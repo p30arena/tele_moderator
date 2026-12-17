@@ -9,8 +9,9 @@ units="$root/etc/systemd/system"
 install -d -m 755 "$app" "$units"
 install -m 644 moderator.py "$app/"
 if [ ! -e "$app/rules.json" ]; then
-    install -m 644 rules.json "$app/"
+    (umask 077; echo "[]" > "$app/rules.json")
 fi
+chmod 600 "$app/rules.json"
 if [ ! -e "$envfile" ]; then
     install -m 600 deploy/config.example "$envfile"
 fi

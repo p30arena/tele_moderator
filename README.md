@@ -8,13 +8,15 @@ Use Python 3.10 or later. No dependencies or credentials are needed for previews
 
 ```sh
 python3 -m unittest -v
-python3 moderator.py --preview 'سلام خداوند!'
+# Create a demo file only if no private rules exist
+test -e rules.json || printf '%s\n' '[{"word":"teh","replacement":"the"}]' > rules.json
+python3 moderator.py --preview 'teh'
 ```
 
 > لطفاً پیام‌تان را ویرایش کنید.  
-> به‌جای «خداوند» بنویسید «خدا».
+> به‌جای «teh» بنویسید «the».
 
-Edit rules.json and restart to apply changes. Each entry takes a whole `word` or a trusted Python regex `pattern` and a literal `replacement`. For example, `{"pattern":"foo +bar","replacement":"baz"}` matches variable spacing. Matching ignores case. Repeated matches appear once.
+Keep rules.json private and ignored by Git. Edit it and restart to apply changes. Each entry takes a whole `word`, a parenthesized `abbreviation` (either direction, optional spaces and dots), or a trusted Python regex `pattern` and a literal `replacement`. For example, `{"pattern":"foo +bar","replacement":"baz"}` matches variable spacing. Matching ignores case. Repeated matches appear once.
 
 ## Live operation
 
@@ -31,7 +33,7 @@ sudo sh deploy/install.sh
 sudoedit /etc/tele-moderator.env
 ```
 
-Set BALE_BOT_TOKEN and BALE_GROUP_ID in that root-only file. Check /opt/tele-moderator/rules.json before going live. Then run
+Set BALE_BOT_TOKEN and BALE_GROUP_ID in that root-only file. Use sudoedit to populate /opt/tele-moderator/rules.json (initially an empty JSON array, loaded as a systemd credential) before going live. Then run
 
 ```sh
 sudo systemctl enable --now tele-moderator

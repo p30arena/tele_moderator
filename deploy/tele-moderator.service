@@ -9,6 +9,7 @@ DynamicUser=yes
 StateDirectory=tele-moderator
 StateDirectoryMode=0700
 WorkingDirectory=/opt/tele-moderator
+LoadCredential=rules.json:/opt/tele-moderator/rules.json
 EnvironmentFile=/etc/tele-moderator.env
 ExecStart=/usr/bin/python3 -Bu /opt/tele-moderator/moderator.py --live ${BALE_GROUP_ID}
 Restart=on-failure
