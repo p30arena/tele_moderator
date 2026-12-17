@@ -100,3 +100,31 @@ class Tracking(unittest.TestCase):
         api = Mock(side_effect=[self.admins, {}])
         self.assertTrue(self.deliver(api))
         self.assertEqual(api.call_args.kwargs["chat_id"], 9)
+
+    def test_failed_report_never_sends_error_or_falls_back_to_group(self):
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=[self.private, self.admins, TimeoutError("sensitive diagnostic")])
+        with self.assertRaises(TimeoutError):
+            self.deliver(api)
+        self.assertFalse(self.deliver(api, 86400))
+        sends = [c.kwargs for c in api.call_args_list if c.args == ("sendMessage",)]
+        self.assertEqual([s["chat_id"] for s in sends], [9])
+        self.assertNotIn("sensitive diagnostic", sends[0]["text"])
+
+    def test_failed_group_reply_never_sends_diagnostics(self):
+        api = Mock(side_effect=[[dict(update_id=1, message=self.msg)],
+                                TimeoutError("sensitive diagnostic")])
+        with patch("builtins.print") as log:
+            poll(api, "2", self.rules, self.path, 100)
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["getUpdates", "sendMessage"])
+        self.assertNotIn("sensitive diagnostic", str(log.call_args_list))
+        self.assertFalse(self.deliver(api))
+
+    def test_poll_and_verification_errors_send_nothing(self):
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=TimeoutError("sensitive diagnostic"))
+        with self.assertRaises(TimeoutError):
+            poll(api, "2", self.rules, self.path, 100)
+        with self.assertRaises(TimeoutError):
+            self.deliver(api)
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["getUpdates", "getChat"])

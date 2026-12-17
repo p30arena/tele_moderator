@@ -92,3 +92,7 @@ Set these in /etc/tele-moderator.env and restart the service.
 - `REPORT_HOUR=21` schedules a daily digest at 21:00 Asia/Tehran.
 
 At the first poll following the scheduled time, the bot reports previously unreported warnings old enough at that time, including missed batches after downtime. It sends nothing for empty batches. Each Persian message summarizes up to 15 warnings and lists only unresolved or unconfirmed cases. Delivery checks private chat identity and current group administrator membership. A failed identity check leaves the report pending. Uncertain sends are never repeated. Only a confirmed rate-limit rejection releases a report for retry.
+
+## Error handling
+
+Keep diagnostics in the server journal. Never send exceptions, API failures, debug output or fallback alerts to any chat, including the reporting admin. The only outgoing messages are moderation replies and scheduled private reports.
