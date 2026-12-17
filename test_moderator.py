@@ -50,6 +50,13 @@ class ModeratorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_template(path)
 
+    def test_separators(self):
+        for gap in [" ", "   ", "-", "--", " ‐ ", "–", "‌", "‍", "\u200b", "\u00a0"]:
+            for form in ["در" + gap + "ود", gap.join("درود"), "(ن" + gap + "م)"]:
+                self.assertIn(f"«{form}»", correction(form, self.rules))
+        for text in ["بدر ود", "در-ودگار", "در\nود", "در.ود"]:
+            self.assertIsNone(correction(text, self.rules))
+
     def test_filters(self):
         self.assertIsNone(reply(self.update, "-1", self.rules))
         for change in [{"from": {"is_bot": True}}, {"chat": dict(type="private", id=-42)}]:

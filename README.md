@@ -64,3 +64,5 @@ sudoedit /opt/tele-moderator/templates/fa.json
 sudo python3 /opt/tele-moderator/moderator.py --language fa --preview 'sample text'
 sudo systemctl restart tele-moderator
 ```
+
+Single alphanumeric words and parenthesized abbreviations tolerate horizontal spaces, common hyphens, dashes and zero-width marks between letters. Replies quote the original spelling. Abbreviations also accept dots. Words retain their outer boundaries. Phrases and punctuated words match literally. Custom regex rules control their own spacing.

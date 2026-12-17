@@ -34,6 +34,11 @@ def translations(language):
     return load_template(custom if custom.exists() else LOCALES[language])
 
 
+# Horizontal spacing, zero-width marks, soft hyphens and common dashes.
+SEPARATORS = r" \t\u00a0\u00ad\u2000-\u200f\u202f\u2060\ufeff\u2010-\u2015\u2212\-"
+LETTER_GAP = f"[{SEPARATORS}]*"
+
+
 def compile_rules(entries, language="fa"):
     if isinstance(entries, dict):
         if language not in entries:
@@ -48,14 +53,16 @@ def compile_rules(entries, language="fa"):
             letters = entry["abbreviation"].strip()
             if not letters:
                 raise ValueError("Empty abbreviation")
-            gap = r"[ \t\u200c\u200e\u200f.]*"
+            gap = f"[{SEPARATORS}.]*"
             body = gap + gap.join(map(re.escape, letters)) + gap
             pattern = rf"(?:\({body}\)|\){body}\()"
         elif "word" in entry:
             word = entry["word"].strip()
             if not word:
                 raise ValueError("Empty word")
-            pattern = r"(?<!\w)" + re.escape(word) + r"(?!\w)"
+            # Keep explicit punctuation and phrase boundaries in configured terms.
+            body = LETTER_GAP.join(word) if word.isalnum() else re.escape(word)
+            pattern = r"(?<!\w)" + body + r"(?!\w)"
         else:
             pattern = entry["pattern"]
         rules.append((re.compile(pattern, re.IGNORECASE), replacement))
