@@ -1,0 +1,102 @@
+from datetime import datetime
+import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+import reporting
+from moderator import poll, compile_rules, BaleError
+
+
+class Tracking(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "offset"
+        self.db = sqlite3.connect(str(self.path) + ".sqlite3")
+        self.addCleanup(self.db.close)
+        reporting.initialize(self.db)
+        self.rules = compile_rules([dict(word="teh", replacement="the")])
+        self.msg = {"chat": {"type": "group", "id": 2}, "message_id": 8,
+                    "from": {"id": 3}, "date": 101, "text": "teh"}
+        self.config = (9, 24, 21)
+        self.slot = int(datetime(2026, 1, 2, 21, tzinfo=reporting.TEHRAN).timestamp())
+        self.admins = [{"user": {"id": 9}, "status": "administrator"}]
+        self.private = dict(type="private", id=9)
+
+    def warn(self, result):
+        api = Mock(side_effect=[[dict(update_id=1, message=self.msg)], result])
+        with patch("moderator.time.time", return_value=self.slot - 86400), patch("builtins.print"):
+            poll(api, "2", self.rules, self.path, 100)
+
+    def deliver(self, api, seconds=0):
+        return reporting.deliver(self.db, api, "2", self.config, self.slot + seconds)
+
+    def test_edit_lifecycle(self):
+        self.warn({"message_id": 11})
+        for i, (text, status) in enumerate([("teh", "violating"), ("the", "resolved"),
+                                            ("teh", "violating")], 2):
+            api = Mock(return_value=[dict(update_id=i, edited_message=self.msg | {"text": text})])
+            poll(api, "2", self.rules, self.path, 200)
+            api.assert_called_once()
+            self.assertEqual(self.db.execute("SELECT status FROM warnings").fetchone()[0], status)
+
+    def test_no_failed_or_suppressed(self):
+        self.warn(TimeoutError())
+        api = Mock(return_value=[dict(update_id=2, message=self.msg | {"message_id": 9})])
+        with patch("moderator.time.time", return_value=self.slot - 86399):
+            poll(api, "2", self.rules, self.path, 100)
+        api.assert_called_once()
+        self.assertFalse(self.deliver(Mock()))
+
+    def test_deadline_and_dedup(self):
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=[self.private, self.admins, {}])
+        self.assertFalse(self.deliver(api, -1))
+        self.assertTrue(self.deliver(api))
+        self.assertFalse(self.deliver(api, 86400))
+        self.assertEqual(api.call_args.kwargs["chat_id"], 9)
+        self.assertIn("اصلاحی مشاهده نشد", api.call_args.kwargs["text"])
+
+    def test_recipient_guard(self):
+        self.warn({"message_id": 11})
+        for dest in [dict(type="group", id=9), dict(type="private", id=10)]:
+            api = Mock(return_value=dest)
+            with self.assertRaises(ValueError):
+                self.deliver(api)
+            api.assert_called_once_with("getChat", chat_id=9)
+
+    def test_report_retry(self):
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=[self.private, self.admins, BaleError(429), self.private, self.admins, TimeoutError()])
+        with self.assertRaises(BaleError):
+            self.deliver(api)
+        with self.assertRaises(TimeoutError):
+            self.deliver(api)
+        self.assertFalse(self.deliver(api))
+
+    def test_settings(self):
+        with patch.dict("os.environ", REPORT_TARGET="2:9"):
+            self.assertEqual(reporting.settings("2"), self.config)
+            with self.assertRaises(ValueError):
+                reporting.settings("3")
+
+    def test_removed_admin(self):
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=[self.private, []])
+        with self.assertRaises(ValueError):
+            self.deliver(api)
+        self.assertEqual(api.call_count, 2)
+
+    @patch.dict("os.environ", REPORT_TARGET="2:9")
+    def test_only_selected_private_contact(self):
+        self.warn({"message_id": 11})
+        msg = {"chat": {"type": "private", "id": 9}, "from": {"id": 7}}
+        reporting.confirm_contact(self.db, "2", msg)
+        self.assertFalse(self.db.execute("SELECT * FROM contacts").fetchall())
+        msg["from"]["id"] = 9
+        reporting.confirm_contact(self.db, "2", msg)
+        api = Mock(side_effect=[self.admins, {}])
+        self.assertTrue(self.deliver(api))
+        self.assertEqual(api.call_args.kwargs["chat_id"], 9)

@@ -78,3 +78,17 @@ Only an explicit 429 rejection releases the claim for another attempt. The bot r
 The default is one bot reply per sender every 30 seconds and five across the group in any rolling 60 seconds. Excess replies are skipped permanently. Members can keep posting. Messages without sender IDs share one cooldown.
 
 Set positive integers for `USER_COOLDOWN_SECONDS` and `GROUP_REPLIES_PER_MINUTE` in /etc/tele-moderator.env and restart the service to adjust the limits. SQLite stores recent sender IDs and timestamps across restarts. On each matching message it removes records older than both windows. Attempts with uncertain delivery count toward both limits. An explicit 429 releases both reservations.
+
+## Warning follow-up and private reports
+
+The bot records new warnings acknowledged with a Bale message ID. It stores group, sender and original message IDs, suggested replacements, warning time, last edit update ID, current status and reporting time in the private SQLite database. These records persist until removed by the operator. Full posts and revision bodies are not archived. Skipped and unconfirmed sends are excluded.
+
+The latest observed edit is checked against current rules without another public reply. No observed correction is inconclusive, since deleted posts and missed edits may be invisible. Edits arriving after a report update the record without sending another report.
+
+Set these in /etc/tele-moderator.env and restart the service.
+
+- `REPORT_TARGET=GROUP_ID:ADMIN_USER_ID` binds one group to one human admin. Leave it empty to disable delivery while continuing tracking. Have the admin start the bot privately.
+- `CORRECTION_HOURS=24` sets the minimum age of a warning in hours.
+- `REPORT_HOUR=21` schedules a daily digest at 21:00 Asia/Tehran.
+
+At the first poll following the scheduled time, the bot reports previously unreported warnings old enough at that time, including missed batches after downtime. It sends nothing for empty batches. Each Persian message summarizes up to 15 warnings and lists only unresolved or unconfirmed cases. Delivery checks private chat identity and current group administrator membership. A failed identity check leaves the report pending. Uncertain sends are never repeated. Only a confirmed rate-limit rejection releases a report for retry.

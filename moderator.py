@@ -1,4 +1,5 @@
 import argparse
+import reporting
 from contextlib import closing
 import sqlite3
 from functools import lru_cache
@@ -73,13 +74,18 @@ def compile_rules(entries, language="fa"):
     return rules
 
 
-def correction(text, rules, language="fa"):
+def matches(text, rules):
     suggestions = {}
     for regex, replacement in rules:
         for match in regex.finditer(text):
             original = match.group()
             if original and original != replacement:
                 suggestions.setdefault(original, replacement)
+    return suggestions
+
+
+def correction(text, rules, language="fa"):
+    suggestions = matches(text, rules)
     if suggestions:
         messages = translations(language)
         lines = "\n".join(
@@ -140,7 +146,7 @@ def reply_limits():
     return cooldown, maximum
 
 
-def send_once(call, checkpoint, payload, sender):
+def send_once(call, checkpoint, payload, sender, terms):
     # Commit before the network call so concurrent workers and restarts see the claim.
     key = (str(payload["chat_id"]), str(payload["reply_to_message_id"]))
     with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
@@ -164,7 +170,7 @@ def send_once(call, checkpoint, payload, sender):
                 return  # Keep the attempt recorded so replay cannot queue a late reply.
             db.execute("INSERT INTO recent VALUES (?, ?, ?, ?)", (*key, str(sender), now))
         try:
-            call("sendMessage", **payload)
+            result = call("sendMessage", **payload)
         except BaleError as error:
             if error.code == 429:
                 # A rate-limit rejection confirms this attempt was not accepted.
@@ -175,6 +181,9 @@ def send_once(call, checkpoint, payload, sender):
             print("Reply not retried, Bale status", error.code, flush=True)
         except (OSError, HTTPException, ValueError):
             print("Delivery uncertain, suppressing repeat send", flush=True)
+        else:
+            if isinstance(result, dict) and result.get("message_id") is not None:
+                reporting.record(db, key, sender, terms, time.time())
 
 
 def poll(call, group, rules, checkpoint, started, language="fa"):
@@ -186,12 +195,22 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
         next_id = update["update_id"] + 1
         if next_id <= params.get("offset", -1):
             continue
+        incoming = update.get("message") or {}
+        if (incoming.get("chat") or {}).get("type") == "private" and os.getenv("REPORT_TARGET"):
+            with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
+                reporting.confirm_contact(db, group, incoming)
+        if update.get("edited_message"):
+            with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
+                reporting.edit(db, group, update, lambda text: matches(text, rules))
         sent_at = (update.get("message") or {}).get("date")
         if isinstance(sent_at, int) and sent_at > started:
             payload = reply(update, group, rules, language)
             if payload:
                 sender = (update["message"].get("from") or {}).get("id")
-                send_once(call, checkpoint, payload, sender)
+                msg = update["message"]
+                found = matches(msg.get("text") or msg.get("caption"), rules)
+                terms = "، ".join(dict.fromkeys(found.values()))[:64]
+                send_once(call, checkpoint, payload, sender, "پیشنهاد: " + terms)
         temp = checkpoint.with_suffix(".tmp")
         temp.write_text(str(next_id))
         temp.replace(checkpoint)
@@ -224,11 +243,23 @@ def main():
     checkpoint = Path(os.getenv("STATE_DIRECTORY", ROOT)) / (".offset-" + token.split(":")[0])
     started = int(time.time())
     delay = 5
+    next_report = 0
+    def call(method, **body):
+        return bale(token, method, **body)
+
     while True:
         try:
-            poll(lambda method, **body: bale(token, method, **body),
-                 str(args.live), rules, checkpoint, started, language)
+            poll(call, str(args.live), rules, checkpoint, started, language)
             delay = 5
+            if os.getenv("REPORT_TARGET", "").strip() and time.time() >= next_report:
+                try:
+                    config = reporting.settings(str(args.live))
+                    with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
+                        sent = reporting.deliver(db, call, str(args.live), config, time.time())
+                    next_report = time.time() + (1 if sent else 60)
+                except (OSError, HTTPException, BaleError, ValueError, sqlite3.Error) as error:
+                    print("Report failed", type(error).__name__, getattr(error, "code", ""), flush=True)
+                    next_report = time.time() + max(300, getattr(error, "retry_after", 0))
         except (OSError, HTTPException, BaleError, ValueError, sqlite3.Error) as error:
             print("Bale request failed", type(error).__name__, getattr(error, "code", ""), flush=True)
             time.sleep(max(delay, getattr(error, "retry_after", 0)))

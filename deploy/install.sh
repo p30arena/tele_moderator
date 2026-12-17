@@ -16,7 +16,7 @@ for file in locales/*.json; do
         install -m 644 "$file" "$target"
     fi
 done
-install -m 644 moderator.py "$app/"
+install -m 644 moderator.py reporting.py "$app/"
 if [ ! -e "$app/rules.json" ]; then
     (umask 077; echo "[]" > "$app/rules.json")
 fi
