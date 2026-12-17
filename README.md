@@ -48,3 +48,19 @@ The service uses a dynamic account and stores progress in /var/lib/tele-moderato
 Persian (`fa`) is the default. Set `BOT_LANGUAGE=en` in /etc/tele-moderator.env and restart the service for English. One language applies to the whole group. Use `--language en --preview 'teh'` to test locally.
 
 A rules array applies to all languages. For separate rule sets, use an object such as `{"fa": [], "en": [{"word":"teh","replacement":"the"}]}` in the private rules.json. Include each language you intend to run. To add a language, translate a copy of locales/fa.json under its language code, preserve both placeholders, and rerun the installer.
+
+## Customize replies
+
+Edit /opt/tele-moderator/templates/fa.json for Persian or en.json for English. The installer preserves these files. In a checkout, copy the corresponding locales file into the ignored templates directory.
+
+- `reply` wraps the full message. Put `{suggestions}` where the correction list should appear.
+- `suggestion` formats each line with `{old}` and `{new}`.
+- `no_matches` is used only for offline previews.
+
+Use `\n` for line breaks and double literal braces. Preview with a known match before restarting. Invalid placeholders prevent startup.
+
+```sh
+sudoedit /opt/tele-moderator/templates/fa.json
+sudo python3 /opt/tele-moderator/moderator.py --language fa --preview 'sample text'
+sudo systemctl restart tele-moderator
+```

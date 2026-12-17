@@ -1,5 +1,5 @@
 {
-  "intro": "Please edit your message.",
+  "reply": "Please edit your message.\n{suggestions}",
   "suggestion": "Replace “{old}” with “{new}”.",
   "no_matches": "No matches."
 }

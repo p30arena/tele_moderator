@@ -9,6 +9,13 @@ units="$root/etc/systemd/system"
 install -d -m 755 "$app" "$units"
 install -d -m 755 "$app/locales"
 install -m 644 locales/*.json "$app/locales/"
+install -d -m 755 "$app/templates"
+for file in locales/*.json; do
+    target="$app/templates/${file##*/}"
+    if [ ! -e "$target" ]; then
+        install -m 644 "$file" "$target"
+    fi
+done
 install -m 644 moderator.py "$app/"
 if [ ! -e "$app/rules.json" ]; then
     (umask 077; echo "[]" > "$app/rules.json")

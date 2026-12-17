@@ -1,9 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+import json
+from unittest.mock import Mock, patch
 
-from moderator import compile_rules, correction, poll, reply
+from moderator import load_template, compile_rules, correction, poll, reply
 
 
 class ModeratorTests(unittest.TestCase):
@@ -36,6 +37,18 @@ class ModeratorTests(unittest.TestCase):
         self.assertEqual(payload["text"], "Please edit your message.\nReplace “teh” with “the”.")
         with self.assertRaises(ValueError):
             compile_rules({"en": []}, "fa")
+
+    def test_template(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "custom.json"
+            data = dict(reply="[{suggestions}]!", suggestion="{new} replaces {old}")
+            path.write_text(json.dumps(data))
+            with patch("moderator.translations", return_value=load_template(path)):
+                self.assertEqual(correction("درود", self.rules), "[سلام replaces درود]!")
+            data["reply"] = "{unknown}"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                load_template(path)
 
     def test_filters(self):
         self.assertIsNone(reply(self.update, "-1", self.rules))

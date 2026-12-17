@@ -3,6 +3,7 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+from string import Formatter
 import re
 import time
 from urllib.request import Request, urlopen
@@ -13,11 +14,24 @@ ROOT = Path(__file__).resolve().parent
 LOCALES = {path.stem: path for path in (ROOT / "locales").glob("*.json")}
 
 
+def load_template(path):
+    messages = json.loads(path.read_text(encoding="utf8"))
+    for key, required in [("reply", {"suggestions"}), ("suggestion", {"old", "new"})]:
+        fields = set()
+        for _, name, spec, conversion in Formatter().parse(messages[key]):
+            if name is not None:
+                if spec or conversion or name not in required:
+                    raise ValueError(f"Invalid placeholder in {key}")
+                fields.add(name)
+        if fields != required:
+            raise ValueError(f"Expected {sorted(required)} in {key}")
+    return messages
+
+
 @lru_cache(maxsize=None)
 def translations(language):
-    messages = json.loads(LOCALES[language].read_text(encoding="utf8"))
-    messages["suggestion"].format(old="", new="")
-    return messages
+    custom = ROOT / "templates" / f"{language}.json"
+    return load_template(custom if custom.exists() else LOCALES[language])
 
 
 def compile_rules(entries, language="fa"):
@@ -57,9 +71,10 @@ def correction(text, rules, language="fa"):
                 suggestions.setdefault(original, replacement)
     if suggestions:
         messages = translations(language)
-        return messages["intro"] + "\n" + "\n".join(
+        lines = "\n".join(
             messages["suggestion"].format(old=old, new=new) for old, new in suggestions.items()
         )
+        return messages["reply"].format(suggestions=lines)
 
 
 def reply(update, group, rules, language="fa"):
