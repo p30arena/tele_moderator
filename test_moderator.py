@@ -82,7 +82,7 @@ class ModeratorTests(unittest.TestCase):
         call.assert_called_with("getUpdates", timeout=20, offset=8)
 
     def test_permanent_rejection_does_not_block_next_message(self):
-        later = dict(update_id=8, message=self.message | {"message_id": 12})
+        later = dict(update_id=8, message=self.message | {"message_id": 12, "from": {"id": 2}})
         for code in (400, 403, 413):
             call = Mock(side_effect=[[later, self.update], BaleError(code), {}])
             with TemporaryDirectory() as directory, patch("builtins.print"):
@@ -146,3 +146,33 @@ class ModeratorTests(unittest.TestCase):
             with self.assertRaises(BaleError) as caught:
                 bale("dummy", "sendMessage")
         self.assertEqual(caught.exception.code, 400)
+
+    def simulate_burst(self, events):
+        sent = []
+        with TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "offset"
+            for index, (timestamp, sender) in enumerate(events, 1):
+                message = self.message | {"message_id": index}
+                if sender is not None:
+                    message["from"] = {"id": sender}
+                call = Mock(side_effect=[[dict(update_id=index, message=message)], {}])
+                with patch("moderator.time.time", return_value=timestamp):
+                    poll(call, "-42", self.rules, checkpoint, 100)
+                if call.call_count == 2:
+                    sent.append(call.call_args.kwargs["reply_to_message_id"])
+                self.assertEqual(int(checkpoint.read_text()), index + 1)
+        return sent
+
+    def test_user_cooldown(self):
+        self.assertEqual(self.simulate_burst([(0, 1), (1, 2), (29, 1), (30, 1)]), [1, 2, 4])
+
+    def test_group_window(self):
+        events = [(i, i) for i in range(6)] + [(59, 7), (60, 8), (60, 9)]
+        self.assertEqual(self.simulate_burst(events), [1, 2, 3, 4, 5, 8])
+
+    def test_anonymous_sender(self):
+        self.assertEqual(self.simulate_burst([(0, None), (1, None), (1, 1)]), [1, 3])
+
+    @patch.dict("os.environ", USER_COOLDOWN_SECONDS="90", GROUP_REPLIES_PER_MINUTE="1")
+    def test_custom_limits(self):
+        self.assertEqual(self.simulate_burst([(0, 1), (10, 2), (61, 1), (90, 1)]), [1, 4])

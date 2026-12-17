@@ -132,22 +132,44 @@ def bale(token, method, **body):
     return data["result"]
 
 
-def send_once(call, checkpoint, payload):
+def reply_limits():
+    cooldown = int(os.getenv("USER_COOLDOWN_SECONDS", "30"))
+    maximum = int(os.getenv("GROUP_REPLIES_PER_MINUTE", "5"))
+    if cooldown < 1 or maximum < 1:
+        raise ValueError("Reply limits must be positive integers")
+    return cooldown, maximum
+
+
+def send_once(call, checkpoint, payload, sender):
     # Commit before the network call so concurrent workers and restarts see the claim.
     key = (str(payload["chat_id"]), str(payload["reply_to_message_id"]))
     with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("CREATE TABLE IF NOT EXISTS attempts ("
                    "chat TEXT, message TEXT, PRIMARY KEY(chat, message)) WITHOUT ROWID")
+        cooldown, maximum = reply_limits()
+        db.execute("CREATE TABLE IF NOT EXISTS recent (chat TEXT, message TEXT, "
+                   "sender TEXT, ts REAL, PRIMARY KEY(chat, message)) WITHOUT ROWID")
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            db.execute("DELETE FROM recent WHERE ts <= ?", (now - max(60, cooldown),))
             if not db.execute("INSERT OR IGNORE INTO attempts VALUES (?, ?)", key).rowcount:
                 return
+            count, last = db.execute(
+                "SELECT COUNT(CASE WHEN ts > ? THEN 1 END), "
+                "MAX(CASE WHEN sender = ? THEN ts END) FROM recent WHERE chat = ?",
+                (now - 60, str(sender), key[0])).fetchone()
+            if count >= maximum or (last is not None and last > now - cooldown):
+                return  # Keep the attempt recorded so replay cannot queue a late reply.
+            db.execute("INSERT INTO recent VALUES (?, ?, ?, ?)", (*key, str(sender), now))
         try:
             call("sendMessage", **payload)
         except BaleError as error:
             if error.code == 429:
                 # A rate-limit rejection confirms this attempt was not accepted.
                 with db:
+                    db.execute("DELETE FROM recent WHERE chat=? AND message=?", key)
                     db.execute("DELETE FROM attempts WHERE chat=? AND message=?", key)
                 raise
             print("Reply not retried, Bale status", error.code, flush=True)
@@ -168,7 +190,8 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
         if isinstance(sent_at, int) and sent_at > started:
             payload = reply(update, group, rules, language)
             if payload:
-                send_once(call, checkpoint, payload)
+                sender = (update["message"].get("from") or {}).get("id")
+                send_once(call, checkpoint, payload, sender)
         temp = checkpoint.with_suffix(".tmp")
         temp.write_text(str(next_id))
         temp.replace(checkpoint)
@@ -191,6 +214,7 @@ def main():
     if args.preview is not None:
         print(correction(args.preview, rules, language) or messages["no_matches"])
         return
+    reply_limits()  # Validate configuration before polling.
     token = os.getenv("BALE_BOT_TOKEN")
     if not token:
         token = dict(line.split("=", 1) for line in (Path.home() / ".config/tele_moderator/.env").read_text().splitlines()

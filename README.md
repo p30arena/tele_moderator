@@ -72,3 +72,9 @@ Single alphanumeric words and parenthesized abbreviations tolerate horizontal sp
 Polling failures retry with backoff. Before sending, the bot commits the group and original message IDs to a per-bot SQLite file next to the offset. This uses Python's built-in sqlite3 module. The file retains IDs indefinitely without message text. Keep it private and use one persistent state directory per bot.
 
 Only an explicit 429 rejection releases the claim for another attempt. The bot respects numeric retry hints. After a timeout, server error or crash the claim remains, even if delivery failed. This prioritizes avoiding duplicate replies over guaranteed delivery. Deleting the database or using independent copies removes this protection.
+
+## Anti-spam limits
+
+The default is one bot reply per sender every 30 seconds and five across the group in any rolling 60 seconds. Excess replies are skipped permanently. Members can keep posting. Messages without sender IDs share one cooldown.
+
+Set positive integers for `USER_COOLDOWN_SECONDS` and `GROUP_REPLIES_PER_MINUTE` in /etc/tele-moderator.env and restart the service to adjust the limits. SQLite stores recent sender IDs and timestamps across restarts. On each matching message it removes records older than both windows. Attempts with uncertain delivery count toward both limits. An explicit 429 releases both reservations.
