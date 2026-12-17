@@ -1,0 +1,109 @@
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import time
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parent
+
+
+def compile_rules(entries):
+    rules = []
+    for entry in entries:
+        replacement = entry["replacement"].strip()
+        if ("word" in entry) == ("pattern" in entry) or not replacement:
+            raise ValueError("Provide one word or pattern and a replacement")
+        if "word" in entry:
+            word = entry["word"].strip()
+            if not word:
+                raise ValueError("Empty word")
+            pattern = r"(?<!\w)" + re.escape(word) + r"(?!\w)"
+        else:
+            pattern = entry["pattern"]
+        rules.append((re.compile(pattern, re.IGNORECASE), replacement))
+    return rules
+
+
+def correction(text, rules):
+    suggestions = {}
+    for regex, replacement in rules:
+        for match in regex.finditer(text):
+            original = match.group()
+            if original and original != replacement:
+                suggestions.setdefault(original, replacement)
+    if suggestions:
+        return "لطفاً پیام‌تان را ویرایش کنید.\n" + "\n".join(
+            f"به‌جای «{old}» بنویسید «{new}»." for old, new in suggestions.items()
+        )
+
+
+def reply(update, group, rules):
+    message = update.get("message") or {}
+    chat = message.get("chat") or {}
+    if chat.get("type") not in ("group", "supergroup") or str(chat.get("id")) != group:
+        return
+    if (message.get("from") or {}).get("is_bot") or message.get("message_id") is None:
+        return
+    text = correction(message.get("text") or message.get("caption") or "", rules)
+    if text:
+        return dict(chat_id=chat["id"], reply_to_message_id=message["message_id"], text=text)
+
+
+def bale(token, method, **body):
+    request = Request(f"https://tapi.bale.ai/bot{token}/{method}",
+                      json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urlopen(request, timeout=35) as response:
+        data = json.load(response)
+    if not data.get("ok"):
+        raise RuntimeError("Bale rejected the request")
+    return data["result"]
+
+
+def poll(call, group, rules, checkpoint, started):
+    params = {"timeout": 20}
+    if checkpoint.exists():
+        params["offset"] = int(checkpoint.read_text())
+    for update in call("getUpdates", **params):
+        next_id = update["update_id"] + 1
+        if next_id <= params.get("offset", -1):
+            continue
+        payload = reply(update, group, rules)
+        if payload and (update["message"].get("date") or 0) > started:
+            call("sendMessage", **payload)
+        temp = checkpoint.with_suffix(".tmp")
+        temp.write_text(str(next_id))
+        temp.replace(checkpoint)
+        params["offset"] = next_id
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preview", metavar="TEXT")
+    mode.add_argument("--live", metavar="GROUP_ID", type=int)
+    args = parser.parse_args()
+    rules = compile_rules(json.loads((ROOT / "rules.json").read_text(encoding="utf8")))
+    if args.preview is not None:
+        print(correction(args.preview, rules) or "No matches")
+        return
+    token = os.getenv("BALE_BOT_TOKEN")
+    if not token:
+        token = dict(line.split("=", 1) for line in (Path.home() / ".config/tele_moderator/.env").read_text().splitlines()
+                     if "=" in line)["BALE_BOT_TOKEN"].strip()
+    if not token:
+        parser.error("Missing BALE_BOT_TOKEN")
+    checkpoint = ROOT / (".offset-" + token.split(":")[0])
+    started = int(time.time())
+    while True:
+        try:
+            poll(lambda method, **body: bale(token, method, **body),
+                 str(args.live), rules, checkpoint, started)
+        except (OSError, RuntimeError, json.JSONDecodeError) as error:
+            print("Bale request failed", type(error).__name__, getattr(error, "code", ""), flush=True)
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()
