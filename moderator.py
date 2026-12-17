@@ -6,6 +6,8 @@ from pathlib import Path
 from string import Formatter
 import re
 import time
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
@@ -96,13 +98,35 @@ def reply(update, group, rules, language="fa"):
         return dict(chat_id=chat["id"], reply_to_message_id=message["message_id"], text=text)
 
 
+class BaleError(RuntimeError):
+    def __init__(self, code, retry_after=0):
+        super().__init__("Bale rejected the request")
+        self.code = int(code) if str(code).isdigit() else 0
+        self.retry_after = int(retry_after) if str(retry_after).isdigit() else 0
+
+
 def bale(token, method, **body):
     request = Request(f"https://tapi.bale.ai/bot{token}/{method}",
                       json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urlopen(request, timeout=35) as response:
-        data = json.load(response)
+    try:
+        with urlopen(request, timeout=35) as response:
+            data = json.load(response)
+    except HTTPError as error:
+        with error:
+            retry_after = (error.headers or {}).get("Retry-After")
+            if error.code == 429 and not retry_after:
+                try:
+                    retry_after = json.load(error).get("parameters", {}).get("retry_after")
+                except (ValueError, AttributeError):
+                    pass
+            raise BaleError(error.code, retry_after) from None
+    if not isinstance(data, dict):
+        raise BaleError(0)
     if not data.get("ok"):
-        raise RuntimeError("Bale rejected the request")
+        params = data.get("parameters") or {}
+        raise BaleError(data.get("error_code"), params.get("retry_after"))
+    if "result" not in data or (method == "getUpdates" and not isinstance(data["result"], list)):
+        raise BaleError(0)
     return data["result"]
 
 
@@ -110,13 +134,22 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
     params = {"timeout": 20}
     if checkpoint.exists():
         params["offset"] = int(checkpoint.read_text())
-    for update in call("getUpdates", **params):
+    updates = call("getUpdates", **params)
+    for update in sorted(updates, key=lambda item: item["update_id"]):
         next_id = update["update_id"] + 1
         if next_id <= params.get("offset", -1):
             continue
-        payload = reply(update, group, rules, language)
-        if payload and (update["message"].get("date") or 0) > started:
-            call("sendMessage", **payload)
+        sent_at = (update.get("message") or {}).get("date")
+        if isinstance(sent_at, int) and sent_at > started:
+            payload = reply(update, group, rules, language)
+            if payload:
+                try:
+                    call("sendMessage", **payload)
+                except BaleError as error:
+                    # Deleted reply targets and forbidden sends must not stall polling.
+                    if error.code not in (400, 403, 413):
+                        raise
+                    print("Skipping rejected reply", error.code, flush=True)
         temp = checkpoint.with_suffix(".tmp")
         temp.write_text(str(next_id))
         temp.replace(checkpoint)
@@ -147,13 +180,16 @@ def main():
         parser.error("Missing BALE_BOT_TOKEN")
     checkpoint = Path(os.getenv("STATE_DIRECTORY", ROOT)) / (".offset-" + token.split(":")[0])
     started = int(time.time())
+    delay = 5
     while True:
         try:
             poll(lambda method, **body: bale(token, method, **body),
                  str(args.live), rules, checkpoint, started, language)
-        except (OSError, RuntimeError, json.JSONDecodeError) as error:
+            delay = 5
+        except (OSError, HTTPException, BaleError, ValueError) as error:
             print("Bale request failed", type(error).__name__, getattr(error, "code", ""), flush=True)
-            time.sleep(5)
+            time.sleep(max(delay, getattr(error, "retry_after", 0)))
+            delay = min(60, delay * 2)
 
 
 if __name__ == "__main__":

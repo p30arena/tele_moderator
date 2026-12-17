@@ -4,7 +4,7 @@ import unittest
 import json
 from unittest.mock import Mock, patch
 
-from moderator import load_template, compile_rules, correction, poll, reply
+from moderator import BaleError, bale, load_template, compile_rules, correction, poll, reply
 
 
 class ModeratorTests(unittest.TestCase):
@@ -80,3 +80,40 @@ class ModeratorTests(unittest.TestCase):
         self.assertEqual(call.call_count, 3)
         self.assertEqual(call.call_args_list[1].args, ("sendMessage",))
         call.assert_called_with("getUpdates", timeout=20, offset=8)
+
+    def test_permanent_rejection_does_not_block_next_message(self):
+        later = dict(update_id=8, message=self.message | {"message_id": 12})
+        for code in (400, 403, 413):
+            call = Mock(side_effect=[[later, self.update], BaleError(code), {}])
+            with TemporaryDirectory() as directory, patch("builtins.print"):
+                checkpoint = Path(directory) / "offset"
+                poll(call, "-42", self.rules, checkpoint, 100)
+                self.assertEqual(checkpoint.read_text(), "9")
+                self.assertEqual(call.call_args.kwargs["reply_to_message_id"], 12)
+
+    def test_temporary_failure_keeps_update_pending(self):
+        for error in (BaleError(429), BaleError(503), TimeoutError()):
+            call = Mock(side_effect=[[self.update], error])
+            with TemporaryDirectory() as directory:
+                checkpoint = Path(directory) / "offset"
+                checkpoint.write_text("7")
+                with self.assertRaises(type(error)):
+                    poll(call, "-42", self.rules, checkpoint, 100)
+                self.assertEqual(checkpoint.read_text(), "7")
+
+    def test_rate_limit(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        error = HTTPError("https://example.invalid", 429, "", {},
+                          BytesIO(b'{"parameters":{"retry_after":90}}'))
+        with patch("moderator.urlopen", side_effect=error):
+            with self.assertRaises(BaleError) as caught:
+                bale("dummy", "getUpdates")
+        self.assertEqual(caught.exception.retry_after, 90)
+
+    def test_api_error_in_successful_http_response(self):
+        from io import BytesIO
+        with patch("moderator.urlopen", return_value=BytesIO(b'{"ok":false,"error_code":400}')):
+            with self.assertRaises(BaleError) as caught:
+                bale("dummy", "sendMessage")
+        self.assertEqual(caught.exception.code, 400)

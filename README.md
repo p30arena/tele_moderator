@@ -66,3 +66,7 @@ sudo systemctl restart tele-moderator
 ```
 
 Single alphanumeric words and parenthesized abbreviations tolerate horizontal spaces, common hyphens, dashes and zero-width marks between letters. Replies quote the original spelling. Abbreviations also accept dots. Words retain their outer boundaries. Phrases and punctuated words match literally. Custom regex rules control their own spacing.
+
+## Delivery failures
+
+The bot processes updates in ID order. It logs and skips rejected sends with codes 400, 403 or 413. Check group permissions if 403 repeats. Temporary failures keep the update pending and retry with increasing delays, respecting numeric retry hints. An ambiguous timeout after a successful send can produce a duplicate reply.
