@@ -22,7 +22,7 @@ Keep rules.json private and ignored by Git. Edit it and restart to apply changes
 
 Give the bot access to group messages and permission to reply. Store BALE_BOT_TOKEN in the environment or as a single BALE_BOT_TOKEN=value line in ~/.config/tele_moderator/.env with file mode 600. Keep credentials outside the checkout.
 
-Run `python3 moderator.py --live GROUP_ID` with the numeric Bale group ID. Stop with Ctrl+C. Use a dedicated bot with no webhook or competing poller. Polling acknowledges updates across the bot account, including skipped chats. Only messages with a Unix timestamp strictly after startup qualify, so downtime messages are skipped. The local .offset-* file records progress. A crash between sending and recording progress can interrupt delivery tracking.
+Run `python3 moderator.py --live GROUP_ID` with the numeric Bale group ID. Stop with Ctrl+C. Use a dedicated bot with no webhook or competing poller. Polling acknowledges updates across the bot account, including skipped chats. Only messages with a Unix timestamp strictly after startup qualify, so downtime messages are skipped. The local .offset-* file records progress. Keep the state directory across deployments.
 
 ## Linux service
 
@@ -67,6 +67,8 @@ sudo systemctl restart tele-moderator
 
 Single alphanumeric words and parenthesized abbreviations tolerate horizontal spaces, common hyphens, dashes and zero-width marks between letters. Replies quote the original spelling. Abbreviations also accept dots. Words retain their outer boundaries. Phrases and punctuated words match literally. Custom regex rules control their own spacing.
 
-## Delivery failures
+## Delivery and retries
 
-The bot processes updates in ID order. It logs and skips rejected sends with codes 400, 403 or 413. Check group permissions if 403 repeats. Temporary failures keep the update pending and retry with increasing delays, respecting numeric retry hints. An ambiguous timeout after a successful send can produce a duplicate reply.
+Polling failures retry with backoff. Before sending, the bot commits the group and original message IDs to a per-bot SQLite file next to the offset. This uses Python's built-in sqlite3 module. The file retains IDs indefinitely without message text. Keep it private and use one persistent state directory per bot.
+
+Only an explicit 429 rejection releases the claim for another attempt. The bot respects numeric retry hints. After a timeout, server error or crash the claim remains, even if delivery failed. This prioritizes avoiding duplicate replies over guaranteed delivery. Deleting the database or using independent copies removes this protection.

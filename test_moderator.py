@@ -91,15 +91,44 @@ class ModeratorTests(unittest.TestCase):
                 self.assertEqual(checkpoint.read_text(), "9")
                 self.assertEqual(call.call_args.kwargs["reply_to_message_id"], 12)
 
-    def test_temporary_failure_keeps_update_pending(self):
-        for error in (BaleError(429), BaleError(503), TimeoutError()):
-            call = Mock(side_effect=[[self.update], error])
-            with TemporaryDirectory() as directory:
+    def test_retry_after_explicit_rejection(self):
+        call = Mock(side_effect=[[self.update], BaleError(429), [self.update], {}])
+        with TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "offset"
+            with self.assertRaises(BaleError):
+                poll(call, "-42", self.rules, checkpoint, 100)
+            poll(call, "-42", self.rules, checkpoint, 100)
+            self.assertEqual(call.call_count, 4)
+            self.assertEqual(checkpoint.read_text(), "8")
+
+    def test_uncertain_delivery_and_duplicate_update(self):
+        for result in (TimeoutError(), BaleError(503), {}, ValueError()):
+            duplicate = dict(self.update, update_id=8)
+            call = Mock(side_effect=[[self.update], result, [duplicate]])
+            with TemporaryDirectory() as directory, patch("builtins.print"):
                 checkpoint = Path(directory) / "offset"
-                checkpoint.write_text("7")
-                with self.assertRaises(type(error)):
-                    poll(call, "-42", self.rules, checkpoint, 100)
-                self.assertEqual(checkpoint.read_text(), "7")
+                poll(call, "-42", self.rules, checkpoint, 100)
+                poll(call, "-42", self.rules, checkpoint, 100)
+                self.assertEqual(call.call_count, 3)
+                self.assertEqual(checkpoint.read_text(), "9")
+
+    def test_crash_before_offset_write(self):
+        call = Mock(side_effect=[[self.update], SystemExit(), [self.update]])
+        with TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "offset"
+            with self.assertRaises(SystemExit):
+                poll(call, "-42", self.rules, checkpoint, 100)
+            poll(call, "-42", self.rules, checkpoint, 100)
+            self.assertEqual(call.call_count, 3)
+
+    def test_poll_timeout_is_retryable(self):
+        call = Mock(side_effect=[TimeoutError(), [self.update], {}])
+        with TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "offset"
+            with self.assertRaises(TimeoutError):
+                poll(call, "-42", self.rules, checkpoint, 100)
+            poll(call, "-42", self.rules, checkpoint, 100)
+            self.assertEqual(call.call_count, 3)
 
     def test_rate_limit(self):
         from io import BytesIO

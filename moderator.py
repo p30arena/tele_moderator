@@ -1,4 +1,6 @@
 import argparse
+from contextlib import closing
+import sqlite3
 from functools import lru_cache
 import json
 import os
@@ -130,6 +132,29 @@ def bale(token, method, **body):
     return data["result"]
 
 
+def send_once(call, checkpoint, payload):
+    # Commit before the network call so concurrent workers and restarts see the claim.
+    key = (str(payload["chat_id"]), str(payload["reply_to_message_id"]))
+    with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("CREATE TABLE IF NOT EXISTS attempts ("
+                   "chat TEXT, message TEXT, PRIMARY KEY(chat, message)) WITHOUT ROWID")
+        with db:
+            if not db.execute("INSERT OR IGNORE INTO attempts VALUES (?, ?)", key).rowcount:
+                return
+        try:
+            call("sendMessage", **payload)
+        except BaleError as error:
+            if error.code == 429:
+                # A rate-limit rejection confirms this attempt was not accepted.
+                with db:
+                    db.execute("DELETE FROM attempts WHERE chat=? AND message=?", key)
+                raise
+            print("Reply not retried, Bale status", error.code, flush=True)
+        except (OSError, HTTPException, ValueError):
+            print("Delivery uncertain, suppressing repeat send", flush=True)
+
+
 def poll(call, group, rules, checkpoint, started, language="fa"):
     params = {"timeout": 20}
     if checkpoint.exists():
@@ -143,13 +168,7 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
         if isinstance(sent_at, int) and sent_at > started:
             payload = reply(update, group, rules, language)
             if payload:
-                try:
-                    call("sendMessage", **payload)
-                except BaleError as error:
-                    # Deleted reply targets and forbidden sends must not stall polling.
-                    if error.code not in (400, 403, 413):
-                        raise
-                    print("Skipping rejected reply", error.code, flush=True)
+                send_once(call, checkpoint, payload)
         temp = checkpoint.with_suffix(".tmp")
         temp.write_text(str(next_id))
         temp.replace(checkpoint)
@@ -186,7 +205,7 @@ def main():
             poll(lambda method, **body: bale(token, method, **body),
                  str(args.live), rules, checkpoint, started, language)
             delay = 5
-        except (OSError, HTTPException, BaleError, ValueError) as error:
+        except (OSError, HTTPException, BaleError, ValueError, sqlite3.Error) as error:
             print("Bale request failed", type(error).__name__, getattr(error, "code", ""), flush=True)
             time.sleep(max(delay, getattr(error, "retry_after", 0)))
             delay = min(60, delay * 2)
