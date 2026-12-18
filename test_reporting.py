@@ -128,3 +128,45 @@ class Tracking(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.deliver(api)
         self.assertEqual([c.args[0] for c in api.call_args_list], ["getUpdates", "getChat"])
+
+    @patch.dict("os.environ", REPORT_TARGET="2:9")
+    def test_named_report_and_private_forward(self):
+        import re
+        self.msg["chat"]["title"] = "Example Group"
+        self.msg["from"].update(first_name="Test", last_name="Member")
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=[self.private, self.admins, {}])
+        self.assertTrue(self.deliver(api))
+        report = api.call_args.kwargs["text"]
+        self.assertIn("Example Group", report)
+        self.assertIn("[Test Member](uid:3)", report)
+        command = re.search(r"send:(/view_[a-f0-9]+)", report)[1]
+        msg = dict(message_id=55, text=command, date=105,
+                   chat=dict(type="private", id=9), **{"from": {"id": 9}})
+        for i, sender in enumerate([7, 9, 9], 2):
+            request = msg | {"from": {"id": sender}}
+            api = Mock(side_effect=[[dict(update_id=i, message=request)], self.admins, {}])
+            poll(api, "2", self.rules, self.path, 100)
+            if i == 3:
+                api.assert_called_with("forwardMessage", chat_id=9, from_chat_id=2, message_id=8)
+            else:
+                self.assertFalse(any(c.args[0] == "forwardMessage" for c in api.call_args_list))
+
+    def test_removed_admin_cannot_fetch_original(self):
+        self.warn({"message_id": 11})
+        self.deliver(Mock(side_effect=[self.private, self.admins, {}]))
+        token = self.db.execute("SELECT token FROM report_details").fetchone()[0]
+        api = Mock(return_value=[])
+        with self.assertRaises(ValueError):
+            reporting.view_original(self.db, api, "2", 9, dict(message_id=12, text="/view_" + token))
+        api.assert_called_once_with("getChatAdministrators", chat_id=2)
+
+    def test_report_markup_injection(self):
+        self.msg["from"]["first_name"] = "A](send:/start)\n[B"
+        self.msg["chat"].update(title="Example", username="example_group")
+        self.warn({"message_id": 11})
+        api = Mock(side_effect=[self.private, self.admins, {}])
+        self.deliver(api)
+        text = api.call_args.kwargs["text"]
+        self.assertNotIn("send:/start", text)
+        self.assertIn("[Example](https://ble.ir/example_group)", text)

@@ -1,6 +1,8 @@
 """Private reports for acknowledged warnings. No message bodies are retained."""
 from datetime import datetime, timedelta
 import os
+import re
+import secrets
 from zoneinfo import ZoneInfo
 
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -12,6 +14,11 @@ def initialize(db):
         chat TEXT, message TEXT, sender TEXT, terms TEXT, warned INTEGER,
         revision INTEGER DEFAULT -1, status TEXT DEFAULT 'pending', reported INTEGER,
         PRIMARY KEY(chat, message)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS report_details (
+        chat TEXT, message TEXT, name TEXT, title TEXT, handle TEXT,
+        token TEXT UNIQUE, recipient TEXT, PRIMARY KEY(chat,message)) WITHOUT ROWID""")
+    db.execute("CREATE TABLE IF NOT EXISTS view_requests (admin TEXT, request TEXT, "
+               "PRIMARY KEY(admin, request)) WITHOUT ROWID")
     db.execute("CREATE INDEX IF NOT EXISTS due ON warnings(chat, reported, warned)")
 
 
@@ -32,9 +39,27 @@ def confirm_contact(db, group, msg):
             db.execute("INSERT OR IGNORE INTO contacts VALUES (?)", (str(admin),))
 
 
-def record(db, key, sender, terms, now):
+        return admin
+
+
+def label(value):
+    # Prevent display names from injecting markup, links or direction overrides.
+    return " ".join(re.sub(r"[^\w\s\u200c-]", " ", value or "").split())[:48]
+
+
+def record(db, key, sender, terms, now, source=None):
+    source = source or {}
+    user = source.get("from") or {}
+    chat = source.get("chat") or {}
+    name = label(" ".join(filter(None, (user.get("first_name"), user.get("last_name")))))
+    handle = chat.get("username") or ""
+    if not re.fullmatch(r"[a-zA-Z0-9_]+", handle):
+        handle = ""
     initialize(db)
     with db:
+        db.execute("INSERT OR IGNORE INTO report_details VALUES (?,?,?,?,?,?,NULL)",
+                   (*key, name or label(user.get("username")), label(chat.get("title")),
+                    handle, secrets.token_hex(12)))
         db.execute("""INSERT OR IGNORE INTO warnings
             (chat,message,sender,terms,warned) VALUES (?,?,?,?,?)""",
                    (*key, str(sender) if sender is not None else "?", terms, int(now)))
@@ -78,17 +103,53 @@ def settings(group):
     return admin, hours, hour
 
 
+def require_admin(call, group, admin):
+    admins = call("getChatAdministrators", chat_id=int(group))
+    if not any(a.get("status") in ("administrator", "creator")
+               and str(a["user"]["id"]) == str(admin) and not a["user"].get("is_bot")
+               for a in admins):
+        raise ValueError("Recipient no longer administers this group")
+
+
+def view_original(db, call, group, admin, incoming):
+    match = re.fullmatch(r"/view_([a-f0-9]{24})", incoming.get("text") or "")
+    request = incoming.get("message_id")
+    if not match or request is None:
+        return
+    row = db.execute("""SELECT message FROM report_details JOIN warnings USING(chat,message)
+                        WHERE chat=? AND token=? AND recipient=? AND reported IS NOT NULL""",
+                     (group, match[1], str(admin))).fetchone()
+    if not row:
+        return
+    require_admin(call, group, admin)
+    with db:
+        if not db.execute("INSERT OR IGNORE INTO view_requests VALUES (?,?)",
+                          (str(admin), str(request))).rowcount:
+            return
+    call("forwardMessage", chat_id=admin, from_chat_id=int(group), message_id=int(row[0]))
+
+
 def render(group, rows, hours):
     labels = {"pending": "اصلاحی مشاهده نشد", "violating": "پس از ویرایش همچنان نیازمند اصلاح"}
     resolved = sum(row[4] == "resolved" for row in rows)
     violating = sum(row[4] == "violating" for row in rows)
-    lines = [f"گزارش گروه {group} | مهلت {hours} ساعت",
+    title = next((r[6] for r in rows if r[6]), "گروه تحت نظارت")
+    handle = next((r[7] for r in rows if r[7]), "")
+    if handle:
+        title = f"[{title}](https://ble.ir/{handle})"
+    lines = [f"گزارش تذکرها | {title}", f"مهلت اصلاح {hours} ساعت | زمان‌ها به وقت تهران",
              f"تذکرها: {len(rows)} | اصلاح‌شده: {resolved}",
              f"پس از ویرایش نیازمند اصلاح: {violating} | نامشخص: {len(rows)-resolved-violating}"]
-    for message, sender, terms, warned, status in rows:
-        if status != "resolved":
-            stamp = datetime.fromtimestamp(warned, TEHRAN).strftime("%Y-%m-%d %H:%M")
-            lines.append(f"کاربر {sender} | پیام {message} | {stamp}\n{terms} — {labels[status]}")
+    for message, sender, terms, warned, status, name, _, _, token in rows:
+        if status == "resolved":
+            continue
+        stamp = datetime.fromtimestamp(warned, TEHRAN).strftime("%Y-%m-%d %H:%M")
+        person = name or "نمایهٔ کاربر"
+        if re.fullmatch(r"[0-9]+", sender):
+            person = f"[{person}](uid:{sender})"
+        lines.extend(["", f"{person} | {stamp}", terms, labels[status]])
+        if token:
+            lines.append(f"[دریافت پیام اصلی در این گفتگو](send:/view_{token})")
     return "\n".join(lines)
 
 
@@ -100,8 +161,9 @@ def deliver(db, call, group, config, now):
         slot -= timedelta(days=1)
     cutoff = int(slot.timestamp()) - hours * 3600
     initialize(db)
-    query = """SELECT message,sender,terms,warned,status FROM warnings
-               WHERE chat=? AND reported IS NULL AND warned<=? ORDER BY warned,message LIMIT 15"""
+    query = """SELECT message,sender,terms,warned,status,name,title,handle,token
+               FROM warnings LEFT JOIN report_details USING(chat,message)
+               WHERE chat=? AND reported IS NULL AND warned<=? ORDER BY warned,message LIMIT 9"""
     rows = db.execute(query, (group, cutoff)).fetchall()
     if not rows:
         return False
@@ -109,11 +171,7 @@ def deliver(db, call, group, config, now):
         dest = call("getChat", chat_id=admin)
         if dest.get("type") != "private" or str(dest.get("id")) != str(admin):
             raise ValueError("Unverified private recipient")
-    admins = call("getChatAdministrators", chat_id=int(group))
-    if not any(a.get("status") in ("administrator", "creator")
-               and str(a["user"]["id"]) == str(admin) and not a["user"].get("is_bot")
-               for a in admins):
-        raise ValueError("Recipient no longer administers this group")
+    require_admin(call, group, admin)
     text = render(group, rows, hours)
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -121,6 +179,8 @@ def deliver(db, call, group, config, now):
             return False
         db.executemany("UPDATE warnings SET reported=? WHERE chat=? AND message=?",
                        [(int(now), group, row[0]) for row in rows])
+        db.executemany("UPDATE report_details SET recipient=? WHERE chat=? AND message=?",
+                       [(str(admin), group, row[0]) for row in rows if row[4] != "resolved"])
     # Never resend personal details after an ambiguous network failure.
     try:
         call("sendMessage", chat_id=admin, text=text)

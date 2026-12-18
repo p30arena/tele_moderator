@@ -146,7 +146,7 @@ def reply_limits():
     return cooldown, maximum
 
 
-def send_once(call, checkpoint, payload, sender, terms):
+def send_once(call, checkpoint, payload, sender, terms, source):
     # Commit before the network call so concurrent workers and restarts see the claim.
     key = (str(payload["chat_id"]), str(payload["reply_to_message_id"]))
     with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
@@ -183,7 +183,7 @@ def send_once(call, checkpoint, payload, sender, terms):
             print("Delivery uncertain, suppressing repeat send", flush=True)
         else:
             if isinstance(result, dict) and result.get("message_id") is not None:
-                reporting.record(db, key, sender, terms, time.time())
+                reporting.record(db, key, sender, terms, time.time(), source)
 
 
 def poll(call, group, rules, checkpoint, started, language="fa"):
@@ -198,7 +198,12 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
         incoming = update.get("message") or {}
         if (incoming.get("chat") or {}).get("type") == "private" and os.getenv("REPORT_TARGET"):
             with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
-                reporting.confirm_contact(db, group, incoming)
+                admin = reporting.confirm_contact(db, group, incoming)
+                if admin and (incoming.get("date") or 0) > started:
+                    try:
+                        reporting.view_original(db, call, group, admin, incoming)
+                    except (OSError, HTTPException, ValueError, BaleError, sqlite3.Error) as error:
+                        print("Private lookup failed", type(error).__name__, flush=True)
         if update.get("edited_message"):
             with closing(sqlite3.connect(str(checkpoint) + ".sqlite3")) as db:
                 reporting.edit(db, group, update, lambda text: matches(text, rules))
@@ -210,7 +215,7 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
                 msg = update["message"]
                 found = matches(msg.get("text") or msg.get("caption"), rules)
                 terms = "، ".join(dict.fromkeys(found.values()))[:64]
-                send_once(call, checkpoint, payload, sender, "پیشنهاد: " + terms)
+                send_once(call, checkpoint, payload, sender, "پیشنهاد: " + terms, msg)
         temp = checkpoint.with_suffix(".tmp")
         temp.write_text(str(next_id))
         temp.replace(checkpoint)
