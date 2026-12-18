@@ -170,3 +170,21 @@ class Tracking(unittest.TestCase):
         text = api.call_args.kwargs["text"]
         self.assertNotIn("send:/start", text)
         self.assertIn("[Example](https://ble.ir/example_group)", text)
+
+    @patch.dict("os.environ", REPORT_TARGET="2:9")
+    def test_private_copy_only_for_named_author_admin(self):
+        self.warn({"message_id": 11})
+        with self.db:
+            self.db.execute("UPDATE warnings SET reported=1000")
+            self.db.execute("UPDATE report_details SET recipient='3'")
+        token = self.db.execute("SELECT token FROM report_details").fetchone()[0]
+        msg = {"chat": {"type": "private", "id": 3}, "from": {"id": 3},
+               "text": "/view_" + token, "message_id": 55}
+        self.assertEqual(reporting.confirm_contact(self.db, "2", msg), 3)
+        api = Mock(side_effect=[[{"user": {"id": 3}, "status": "administrator"}], {}])
+        reporting.view_original(self.db, api, "2", 3, msg)
+        api.assert_called_with("forwardMessage", chat_id=3, from_chat_id=2, message_id=8)
+        self.assertFalse(self.db.execute("SELECT * FROM contacts").fetchall())
+        with self.db:
+            self.db.execute("UPDATE warnings SET sender='5'")
+        self.assertIsNone(reporting.confirm_contact(self.db, "2", msg))

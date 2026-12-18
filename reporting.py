@@ -32,13 +32,22 @@ def confirm_contact(db, group, msg):
     admin = config[0]
     chat = msg.get("chat") or {}
     sender = msg.get("from") or {}
+    # A private copy of an admin's own warning can carry a recipient-bound action.
+    match = re.fullmatch(r"/view_([a-f0-9]{24})", msg.get("text") or "")
+    actor = sender.get("id")
+    if (match and actor and actor != admin and not sender.get("is_bot")
+            and chat.get("type") == "private" and chat.get("id") == actor):
+        initialize(db)
+        if db.execute("""SELECT 1 FROM report_details JOIN warnings USING(chat,message)
+                         WHERE chat=? AND token=? AND recipient=? AND sender=?
+                         AND reported IS NOT NULL""",
+                      (group, match[1], str(actor), str(actor))).fetchone():
+            return actor
     if (chat.get("type") == "private" and chat.get("id") == admin
             and sender.get("id") == admin and not sender.get("is_bot")):
         initialize(db)
         with db:
             db.execute("INSERT OR IGNORE INTO contacts VALUES (?)", (str(admin),))
-
-
         return admin
 
 
