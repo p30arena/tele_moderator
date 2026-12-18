@@ -188,3 +188,42 @@ class Tracking(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE warnings SET sender='5'")
         self.assertIsNone(reporting.confirm_contact(self.db, "2", msg))
+
+    @patch.dict("os.environ", REPORT_TARGET="2:9")
+    def test_manual_closure_is_final(self):
+        self.warn({"message_id": 11})
+        report = Mock(side_effect=[self.private, self.admins, {}])
+        self.deliver(report)
+        token = self.db.execute("SELECT token FROM report_details").fetchone()[0]
+        for i, action in enumerate(["resolve", "dismiss"], 2):
+            command = f"/{action}_{token}"
+            self.assertIn("send:" + command, report.call_args.kwargs["text"])
+            msg = {"chat": {"type": "private", "id": 9}, "from": {"id": 9},
+                   "text": command, "date": 110, "message_id": i}
+            api = Mock(side_effect=[[dict(update_id=i, message=msg)], self.admins, {}])
+            poll(api, "2", self.rules, self.path, 100)
+            if i == 2:
+                self.assertEqual(api.call_args.kwargs["chat_id"], 9)
+            else:
+                self.assertEqual(api.call_count, 2)
+        self.assertEqual(self.db.execute("SELECT action,admin FROM closures").fetchone(), ("resolve","9"))
+        check = Mock()
+        reporting.edit(self.db, "2", dict(update_id=4, edited_message=self.msg), check)
+        check.assert_not_called()
+        with self.db:
+            self.db.execute("UPDATE warnings SET reported=NULL")
+        self.assertFalse(self.deliver(Mock()))
+
+    def test_dismiss_requires_recipient_and_current_admin(self):
+        self.warn({"message_id": 11})
+        self.deliver(Mock(side_effect=[self.private, self.admins, {}]))
+        token = self.db.execute("SELECT token FROM report_details").fetchone()[0]
+        msg = dict(message_id=55, text="/dismiss_" + token)
+        api = Mock(side_effect=[[], self.admins, {}])
+        reporting.handle_action(self.db, api, "2", 7, msg)
+        api.assert_not_called()
+        with self.assertRaises(ValueError):
+            reporting.handle_action(self.db, api, "2", 9, msg)
+        self.assertFalse(self.db.execute("SELECT * FROM closures").fetchall())
+        reporting.handle_action(self.db, api, "2", 9, msg)
+        self.assertEqual(self.db.execute("SELECT action FROM closures").fetchone(), ("dismiss",))

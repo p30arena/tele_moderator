@@ -91,14 +91,20 @@ Set these in /etc/tele-moderator.env and restart the service.
 - `CORRECTION_HOURS=24` sets the minimum age of a warning in hours.
 - `REPORT_HOUR=21` schedules a daily digest at 21:00 Asia/Tehran.
 
-At the first poll following the scheduled time, the bot reports previously unreported warnings old enough at that time, including missed batches after downtime. It sends nothing for empty batches. Each Persian message summarizes up to 9 warnings and lists only unresolved or unconfirmed cases. Delivery checks private chat identity and current group administrator membership. A failed identity check leaves the report pending. Uncertain sends are never repeated. Only a confirmed rate-limit rejection releases a report for retry.
+At the first poll following the scheduled time, the bot reports previously unreported warnings old enough at that time, including missed batches after downtime. It sends nothing for empty batches. Each Persian message summarizes up to 6 warnings and lists only unresolved or unconfirmed cases. Delivery checks private chat identity and current group administrator membership. A failed identity check leaves the report pending. Uncertain sends are never repeated. Only a confirmed rate-limit rejection releases a report for retry.
 
 ## Error handling
 
-Keep diagnostics in the server journal. Never send exceptions, API failures, debug output or fallback alerts to any chat, including the reporting admin. The only outgoing messages are moderation replies, scheduled private reports and originals explicitly requested by the verified recipient.
+Keep diagnostics in the server journal. Never send exceptions, API failures, debug output or fallback alerts to any chat, including the reporting admin. The only outgoing messages are moderation replies, scheduled private reports private closure confirmations and originals explicitly requested by the verified recipient.
 
 ## Reading private reports
 
 New warnings retain sanitized sender names, group titles and public group handles alongside the existing metadata. Sender names use Bale UID mentions. Public group titles use the group handle when supplied. Private groups display their title without exposing an invitation link.
 
 For unresolved entries, the private recipient can tap the Persian action to request a forwarded copy of the original in that same private chat. This uses Bale's send link syntax and a random reference bound to the report recipient. The bot checks current administrator membership again. Deleted or protected messages may be unavailable. No message bodies are saved. Previously delivered reports are unchanged.
+
+## Closing a warning
+
+In the private report, tap **تأیید اصلاح** to confirm a correction or **صرف‌نظر از تذکر** to dismiss the warning. Bale may ask you to send the generated command. The first accepted choice is final. A private reply confirms success. The original report remains a snapshot.
+
+The bot checks the recipient and current group administrator role. SQLite keeps the decision, administrator ID and timestamp. Closed messages are excluded from edit tracking and future digests. Other messages by the same sender are still moderated.

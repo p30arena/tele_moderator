@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import os
 import re
 import secrets
+import time
 from zoneinfo import ZoneInfo
 
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -19,6 +20,9 @@ def initialize(db):
         token TEXT UNIQUE, recipient TEXT, PRIMARY KEY(chat,message)) WITHOUT ROWID""")
     db.execute("CREATE TABLE IF NOT EXISTS view_requests (admin TEXT, request TEXT, "
                "PRIMARY KEY(admin, request)) WITHOUT ROWID")
+    db.execute("""CREATE TABLE IF NOT EXISTS closures (
+        chat TEXT, message TEXT, action TEXT, admin TEXT, closed_at INTEGER,
+        PRIMARY KEY(chat,message)) WITHOUT ROWID""")
     db.execute("CREATE INDEX IF NOT EXISTS due ON warnings(chat, reported, warned)")
 
 
@@ -33,7 +37,7 @@ def confirm_contact(db, group, msg):
     chat = msg.get("chat") or {}
     sender = msg.get("from") or {}
     # A private copy of an admin's own warning can carry a recipient-bound action.
-    match = re.fullmatch(r"/view_([a-f0-9]{24})", msg.get("text") or "")
+    match = re.fullmatch(r"/(?:view|resolve|dismiss)_([a-f0-9]{24})", msg.get("text") or "")
     actor = sender.get("id")
     if (match and actor and actor != admin and not sender.get("is_bot")
             and chat.get("type") == "private" and chat.get("id") == actor):
@@ -84,6 +88,8 @@ def edit(db, group, update, matches):
         return
     initialize(db)
     key = (group, str(msg.get("message_id")))
+    if db.execute("SELECT 1 FROM closures WHERE chat=? AND message=?", key).fetchone():
+        return
     row = db.execute("SELECT sender,warned FROM warnings WHERE chat=? AND message=?", key).fetchone()
     if not row:
         return
@@ -95,7 +101,9 @@ def edit(db, group, update, matches):
     status = "violating" if matches(body) else "resolved"
     with db:
         db.execute("""UPDATE warnings SET status=?, revision=? WHERE chat=? AND message=?
-                      AND revision < ?""", (status, update["update_id"], *key, update["update_id"]))
+                      AND revision < ? AND NOT EXISTS (
+                          SELECT 1 FROM closures c WHERE c.chat=warnings.chat
+                          AND c.message=warnings.message)""", (status, update["update_id"], *key, update["update_id"]))
 
 
 def settings(group):
@@ -118,6 +126,29 @@ def require_admin(call, group, admin):
                and str(a["user"]["id"]) == str(admin) and not a["user"].get("is_bot")
                for a in admins):
         raise ValueError("Recipient no longer administers this group")
+
+
+def handle_action(db, call, group, admin, incoming):
+    match = re.fullmatch(r"/(resolve|dismiss)_([a-f0-9]{24})", incoming.get("text") or "")
+    if not match:
+        return view_original(db, call, group, admin, incoming)
+    action, token = match.groups()
+    if incoming.get("message_id") is None or incoming.get("forward_date"):
+        return
+    row = db.execute("""SELECT message FROM report_details JOIN warnings USING(chat,message)
+                        WHERE chat=? AND token=? AND recipient=? AND reported IS NOT NULL""",
+                     (group, token, str(admin))).fetchone()
+    if not row:
+        return
+    require_admin(call, group, admin)
+    with db:
+        inserted = db.execute("INSERT OR IGNORE INTO closures VALUES (?,?,?,?,?)",
+                              (group, row[0], action, str(admin), int(time.time())))
+    if inserted.rowcount:
+        confirmation = ("✅ اصلاح تأیید شد و پرونده بسته شد." if action == "resolve"
+                        else "تذکر نادیده گرفته شد و پرونده بسته شد.")
+        call("sendMessage", chat_id=admin, reply_to_message_id=incoming["message_id"],
+             text=confirmation)
 
 
 def view_original(db, call, group, admin, incoming):
@@ -159,6 +190,8 @@ def render(group, rows, hours):
         lines.extend(["", f"{person} | {stamp}", terms, labels[status]])
         if token:
             lines.append(f"[دریافت پیام اصلی در این گفتگو](send:/view_{token})")
+            lines.append(f"[✅ تأیید اصلاح](send:/resolve_{token}) | "
+                         f"[🚫 صرف‌نظر از تذکر](send:/dismiss_{token})")
     return "\n".join(lines)
 
 
@@ -172,7 +205,10 @@ def deliver(db, call, group, config, now):
     initialize(db)
     query = """SELECT message,sender,terms,warned,status,name,title,handle,token
                FROM warnings LEFT JOIN report_details USING(chat,message)
-               WHERE chat=? AND reported IS NULL AND warned<=? ORDER BY warned,message LIMIT 9"""
+               WHERE chat=? AND reported IS NULL AND warned<=?
+               AND NOT EXISTS (SELECT 1 FROM closures c WHERE c.chat=warnings.chat
+                               AND c.message=warnings.message)
+               ORDER BY warned,message LIMIT 6"""
     rows = db.execute(query, (group, cutoff)).fetchall()
     if not rows:
         return False

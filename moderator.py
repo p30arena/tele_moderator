@@ -201,7 +201,7 @@ def poll(call, group, rules, checkpoint, started, language="fa"):
                 admin = reporting.confirm_contact(db, group, incoming)
                 if admin and (incoming.get("date") or 0) > started:
                     try:
-                        reporting.view_original(db, call, group, admin, incoming)
+                        reporting.handle_action(db, call, group, admin, incoming)
                     except (OSError, HTTPException, ValueError, BaleError, sqlite3.Error) as error:
                         print("Private lookup failed", type(error).__name__, flush=True)
         if update.get("edited_message"):
